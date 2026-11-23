@@ -33,6 +33,8 @@ private struct AppDirectoryPage: View {
     let path: String
 
     @StateObject private var model = AppDirectoryModel()
+    /// 导入 / 删除之后目录变了：栈底的页面也靠这个重读
+    @ObservedObject private var revision = AppFolderRevision.shared
 
     @AppStorage(SettingsKey.gridLayout) private var useGrid = true
     @AppStorage(SettingsKey.sortOrder) private var sortRaw = BrowserSort.name.rawValue
@@ -108,6 +110,9 @@ private struct AppDirectoryPage: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar { toolbarContent }
         .task { await model.load(path: path) }
+        .onChange(of: revision.value) { _ in
+            Task { await model.load(path: path) }
+        }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.image, .movie],
@@ -472,9 +477,11 @@ private struct AppDirectoryPage: View {
         Task {
             let summary = await MediaImporter.importFiles(urls, into: AppFolder.root)
             isImporting = false
-            // 根目录的列表就在本页（`path == "/"`）时直接刷新；
-            // 在子目录里导入的，回到根目录自然会看到（根页每次进入都会重读）
-            if isRoot { await model.load(path: path) }
+            if summary.imported > 0 {
+                // 文件进的是根目录。用 revision 通知所有活着的目录页，
+                // 这样即使人在子目录里导入、返回根目录也能立刻看到（根页不会重建）。
+                AppFolderRevision.shared.bump()
+            }
             showToast(importMessage(summary))
         }
     }

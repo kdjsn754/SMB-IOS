@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// App 自己的「本机文件」目录 —— 就是沙盒里的 `Documents`。
@@ -48,8 +49,10 @@ enum AppFolder {
     /// 导入时用它判断「本来就是我的文件」：用户从「文件」App 里挑的如果已经在这个目录下
     /// （比如他刚拖进来、又从导入面板里选了一遍），不必再拷一份出来。
     static func contains(_ url: URL) -> Bool {
-        let base = root.standardizedFileURL.path
-        let path = url.standardizedFileURL.path
+        // 两边都解析软链：iOS 上 `/var` 是 `/private/var` 的软链，
+        // 系统选择器给回来的 URL 和 `urls(for:)` 拿到的前缀不一定写成同一种形式。
+        let base = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         return path == base || path.hasPrefix(base + "/")
     }
 
@@ -58,5 +61,21 @@ enum AppFolder {
     static func freeSpace() -> Int64? {
         let values = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage
+    }
+}
+
+/// 本机文件目录的「变了吗」计数。
+///
+/// 各层目录页都观察它：导入完成后 bump 一次，栈底的根页即使没被重新创建也会重读目录。
+/// 不这么做的话，用户在子目录里点导入、返回根目录，会看到「什么都没发生」——
+/// 文件其实进去了，只是根页的 `@State` 还停在上次的列表。
+@MainActor
+final class AppFolderRevision: ObservableObject {
+    static let shared = AppFolderRevision()
+
+    @Published private(set) var value = 0
+
+    func bump() {
+        value &+= 1
     }
 }
