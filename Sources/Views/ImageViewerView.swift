@@ -23,8 +23,11 @@ import UIKit
 @MainActor
 struct ImageViewerView: View {
     let items: [FileItem]
-    let serverID: UUID
-    let connection: SMBConnection
+    /// 远端图源。从「本机文件」进来时这两个是 nil，走 `localURLResolver`。
+    let serverID: UUID?
+    let connection: SMBConnection?
+    /// 本地图源：条目 → 磁盘 URL。非 nil 时整页不碰 SMB。
+    var localURLResolver: ((FileItem) -> URL?)? = nil
     /// 目录页传进来的缩放转场命名空间。非 nil 时进出场和下拉/捏合退出
     /// 全部交给系统的「从缩略图长出来 / 缩回去」转场（照片 App 那套）。
     let zoomNamespace: Namespace.ID?
@@ -43,13 +46,15 @@ struct ImageViewerView: View {
     init(
         items: [FileItem],
         startIndex: Int,
-        serverID: UUID,
-        connection: SMBConnection,
+        serverID: UUID?,
+        connection: SMBConnection?,
+        localURLResolver: ((FileItem) -> URL?)? = nil,
         zoomNamespace: Namespace.ID? = nil
     ) {
         self.items = items
         self.serverID = serverID
         self.connection = connection
+        self.localURLResolver = localURLResolver
         self.zoomNamespace = zoomNamespace
         let safeIndex = items.isEmpty ? 0 : min(max(0, startIndex), items.count - 1)
         _index = State(initialValue: safeIndex)
@@ -91,6 +96,7 @@ struct ImageViewerView: View {
                         items: items,
                         serverID: serverID,
                         connection: connection,
+                        localURLResolver: localURLResolver,
                         index: $index,
                         onTap: { toggleChrome() }
                     )
@@ -172,6 +178,8 @@ struct ImageViewerView: View {
     /// 不会在后台白读几十兆。翻到邻居页那一刻再由 `MediaStore.image(for:)` 现解原图，
     /// 等待期由缩略图铺底。
     private func prefetchNeighbors() async {
+        // 本机文件不需要预热：文件本来就在磁盘上，没有 SMB 往返可省。
+        guard let serverID, let connection else { return }
         for offset in [index + 1, index - 1] {
             guard !Task.isCancelled, items.indices.contains(offset) else { continue }
             let item = items[offset]

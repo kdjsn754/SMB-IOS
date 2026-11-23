@@ -43,6 +43,13 @@
 	<string>需要访问本地网络，才能连接局域网内的 SMB / NAS 服务器并浏览其中的文件。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>用于将图片保存到你的相册。</string>
+	<!-- 「本机文件」：把 App 自己的 Documents 暴露成
+	     「文件」App → 我的 iPhone → SMB 播放器，用户可以把图片 / 视频拖进去。
+	     没有这两项，App 目录在「文件」里根本看不到（1.7.9 起用）。 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIViewControllerBasedStatusBarAppearance</key>

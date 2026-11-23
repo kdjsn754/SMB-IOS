@@ -16,6 +16,9 @@ struct SMBViewerApp: App {
         // 尽早装：崩溃只有在 handler 装好之后才记得下来。
         // 上一次的判定结果由它自己落盘（设置页已不展示，日志留着备用）。
         DiagnosticsStore.shared.start()
+        // 「本机文件」用的就是这个目录：必须在启动时就存在，
+        // 否则「文件」App 的「我的 iPhone」下面不会出现「SMB 播放器」。
+        AppFolder.ensureExists()
     }
 
     var body: some Scene {

@@ -131,20 +131,19 @@ final class DiagnosticsStore: @unchecked Sendable {
 
     /// 删掉老版本留在 `Documents/Diagnostics` 的那一份（1.4.6 之前的位置）。
     ///
-    /// 只认这一个目录名，`Documents` 里别的东西一律不碰；删完顺手把空的 `Documents`
-    /// 也收掉 —— App 本身不往那里存任何东西，它唯一的作用就是被「文件」App 展示成
-    /// 一个空的「SMB 播放器」文件夹（用户 2026-11-02 明确要求去掉）。
+    /// 只认这一个目录名，`Documents` 里别的东西一律不碰。
+    ///
+    /// **不要再删空掉的 `Documents` 本身。** 1.7.9 起「本机文件」功能直接用
+    /// `Documents` 当用户放图片 / 视频的地方（它同时被「文件」App 展示成
+    /// 「我的 iPhone → SMB 播放器」）。目录一旦被删，用户在「文件」里就找不到入口，
+    /// 而且下次启动前新建的空目录还可能没被系统刷新出来。
+    /// （更早的版本删它是对的：那时 App 不往那里存任何东西，空目录纯属噪音。）
     private func removeLegacyDocumentsDirectory() {
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         else { return }
         let legacy = documents.appendingPathComponent("Diagnostics", isDirectory: true)
         if FileManager.default.fileExists(atPath: legacy.path) {
             try? FileManager.default.removeItem(at: legacy)
-        }
-        // 只剩空壳才删：万一以后真有东西存进去，这里会安静地什么都不做
-        let contents = (try? FileManager.default.contentsOfDirectory(atPath: documents.path)) ?? []
-        if contents.isEmpty {
-            try? FileManager.default.removeItem(at: documents)
         }
     }
 

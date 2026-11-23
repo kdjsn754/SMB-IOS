@@ -39,8 +39,12 @@ import UIKit
 /// 一句话：**手势不再互相抢，而是各管一段有明确边界的区域。**
 struct ZoomablePager: UIViewRepresentable {
     let items: [FileItem]
-    let serverID: UUID
-    let connection: SMBConnection
+    /// 远端图源。本机文件看图时这两个是 nil（见 `localURLResolver`）。
+    let serverID: UUID?
+    let connection: SMBConnection?
+    /// 本地图源：给一个条目，返回磁盘上的 URL。
+    /// 和 `serverID`/`connection` 二选一 —— 两边都为空时不建页（避免一片黑屏）。
+    var localURLResolver: ((FileItem) -> URL?)? = nil
     /// 当前页。滚动落定时回写（只在这一刻改一次 SwiftUI 状态）。
     @Binding var index: Int
     /// 单击画面（切浮层显隐）。识别放在 UIKit 层，不再和 SwiftUI 手势抢。
@@ -48,7 +52,12 @@ struct ZoomablePager: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PagerView {
         let view = PagerView()
-        view.configure(items: items, serverID: serverID, connection: connection)
+        view.configure(
+            items: items,
+            serverID: serverID,
+            connection: connection,
+            localURLResolver: localURLResolver
+        )
         view.onTap = onTap
         view.onPageChanged = { page in
             if index != page { index = page }
@@ -85,6 +94,8 @@ final class PagerView: UIView {
     private var items: [FileItem] = []
     private var serverID: UUID?
     private var connection: SMBConnection?
+    /// 本地图源；非 nil 时这条链路完全不走 SMB
+    private var localURLResolver: ((FileItem) -> URL?)?
 
     var onPageChanged: ((Int) -> Void)?
     var onTap: (() -> Void)?
@@ -120,10 +131,16 @@ final class PagerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(items: [FileItem], serverID: UUID, connection: SMBConnection) {
+    func configure(
+        items: [FileItem],
+        serverID: UUID?,
+        connection: SMBConnection?,
+        localURLResolver: ((FileItem) -> URL?)?
+    ) {
         self.items = items
         self.serverID = serverID
         self.connection = connection
+        self.localURLResolver = localURLResolver
     }
 
     func prepare(startAt index: Int) {
@@ -158,14 +175,20 @@ final class PagerView: UIView {
     // MARK: 页面生命周期
 
     private func ensurePages(around page: Int) {
-        guard !items.isEmpty, laidOutSize.width > 1,
-              let serverID, let connection else { return }
+        guard !items.isEmpty, laidOutSize.width > 1 else { return }
+        // 要么有远端连接，要么有本地 URL 解析器；两个都没有就不建页
+        guard localURLResolver != nil || (serverID != nil && connection != nil) else { return }
 
         let first = max(0, page - 1)
         let last = min(items.count - 1, page + 1)
         if first <= last {
             for i in first...last where pages[i] == nil {
-                let view = PhotoPageView(item: items[i], serverID: serverID, connection: connection)
+                let view = PhotoPageView(
+                    item: items[i],
+                    serverID: serverID,
+                    connection: connection,
+                    localURL: localURLResolver?(items[i])
+                )
                 view.frame = CGRect(x: CGFloat(i) * laidOutSize.width, y: 0,
                                     width: laidOutSize.width, height: laidOutSize.height)
                 view.onTap = { [weak self] in self?.onTap?() }
@@ -271,8 +294,11 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
     private let failureView = UILabel()
 
     private let item: FileItem
-    private let serverID: UUID
-    private let connection: SMBConnection
+    /// 远端图源（本机文件看图时为 nil）
+    private let serverID: UUID?
+    private let connection: SMBConnection?
+    /// 本地图源：直接读磁盘，不经过 `MediaStore`
+    private let localURL: URL?
 
     var onTap: (() -> Void)?
     var onZoomBegin: (() -> Void)?
@@ -286,10 +312,11 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
     private var cancellation: CancellationBox?
     private var laidOutSize: CGSize = .zero
 
-    init(item: FileItem, serverID: UUID, connection: SMBConnection) {
+    init(item: FileItem, serverID: UUID?, connection: SMBConnection?, localURL: URL?) {
         self.item = item
         self.serverID = serverID
         self.connection = connection
+        self.localURL = localURL
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
@@ -494,6 +521,20 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
     /// 缩略图在 `init` 里就铺上：`.onAppear`（UIKit 的 `didMoveToWindow`）要等视图挂上去
     /// 才开始跑，那之前的一两帧只有黑底，缩略图随后「啪」地出现 —— 翻页时的「闪一下」。
     private func preloadCachedImage() {
+        if let localURL {
+            if let cached = LocalMediaStore.shared.cachedFullImage(for: localURL) {
+                fullImage = cached
+                imageView.image = cached
+                imageView.alpha = 1
+                return
+            }
+            placeholderView.image = LocalMediaStore.shared.cachedThumbnail(for: localURL)
+            if placeholderView.image == nil {
+                spinner.startAnimating()
+            }
+            return
+        }
+        guard let serverID else { return }
         if let cached = MediaStore.shared.cachedPreview(for: item, serverID: serverID) {
             fullImage = cached
             imageView.image = cached
@@ -508,6 +549,11 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
 
     private func loadIfNeeded() {
         guard fullImage == nil, !isLoading else { return }
+        if let localURL {
+            loadLocal(localURL)
+            return
+        }
+        guard let serverID, let connection else { return }
         if let cached = MediaStore.shared.cachedPreview(for: item, serverID: serverID) {
             apply(full: cached, animated: false)
             return
@@ -531,8 +577,8 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
             let loaded = await withTaskCancellationHandler {
                 await MediaStore.shared.image(
                     for: self.item,
-                    serverID: self.serverID,
-                    connection: self.connection,
+                    serverID: serverID,
+                    connection: connection,
                     cancel: box
                 )
             } onCancel: {
@@ -542,6 +588,37 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
             self.isLoading = false
             self.loadTask = nil
             self.cancellation = nil
+            self.spinner.stopAnimating()
+            if let loaded {
+                self.apply(full: loaded, animated: true)
+            } else if self.placeholderView.image == nil {
+                self.failureView.isHidden = false
+            }
+        }
+    }
+
+    /// 本地文件：没有网络、没有取消令牌，只是「读盘 + 解码」。
+    /// 解码在 `LocalMediaStore` 内部的 `Task.detached` 里，主线程只接结果。
+    private func loadLocal(_ url: URL) {
+        if let cached = LocalMediaStore.shared.cachedFullImage(for: url) {
+            apply(full: cached, animated: false)
+            return
+        }
+        failureView.isHidden = true
+        if placeholderView.image == nil {
+            placeholderView.image = LocalMediaStore.shared.cachedThumbnail(for: url)
+        }
+        if placeholderView.image == nil {
+            spinner.startAnimating()
+        }
+        isLoading = true
+
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            let loaded = await LocalMediaStore.shared.fullImage(for: url)
+            guard !Task.isCancelled, let self else { return }
+            self.isLoading = false
+            self.loadTask = nil
             self.spinner.stopAnimating()
             if let loaded {
                 self.apply(full: loaded, animated: true)
@@ -585,8 +662,16 @@ final class PhotoPageView: UIView, UIScrollViewDelegate {
         releaseTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
             guard let self, !Task.isCancelled, !self.isActive, self.fullImage != nil else { return }
-            guard MediaStore.shared.cachedPreview(for: self.item, serverID: self.serverID) == nil else { return }
-            self.placeholderView.image = ThumbnailStore.shared.cachedThumbnail(for: self.item, serverID: self.serverID)
+            if let localURL = self.localURL {
+                self.placeholderView.image = LocalMediaStore.shared.cachedThumbnail(for: localURL)
+                self.imageView.image = nil
+                self.imageView.alpha = 0
+                self.fullImage = nil
+                return
+            }
+            guard let serverID = self.serverID else { return }
+            guard MediaStore.shared.cachedPreview(for: self.item, serverID: serverID) == nil else { return }
+            self.placeholderView.image = ThumbnailStore.shared.cachedThumbnail(for: self.item, serverID: serverID)
             self.imageView.image = nil
             self.imageView.alpha = 0
             self.fullImage = nil

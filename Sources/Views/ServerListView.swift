@@ -33,6 +33,11 @@ struct ServerListView: View {
                                 serverLink(server)
                             }
                         }
+
+                        // 本机文件：App 自己的 Documents（系统「文件」里的
+                        // 「我的 iPhone → SMB 播放器」）。不需要授权、不依赖网络，
+                        // 放在服务器卡片后面 —— 主要用途还是 NAS，这个是随手的补充。
+                        localFolderLink
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 2)
@@ -134,6 +139,45 @@ struct ServerListView: View {
         }
         .padding(14)
         // 卡片底与轮廓跟随全局表面令牌：文字始终实心，只有这块底在淡
+        .appCardSurface()
+        .contentShape(RoundedRectangle(cornerRadius: AppSurfaces.cardRadius, style: .continuous))
+    }
+
+    private var localFolderLink: some View {
+        NavigationLink {
+            AppFolderBrowserView()
+        } label: {
+            localFolderCard
+        }
+        .buttonStyle(ServerCardButtonStyle())
+    }
+
+    private var localFolderCard: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 48, height: 48)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("本机文件")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text("iPhone 上的图片与视频")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(14)
         .appCardSurface()
         .contentShape(RoundedRectangle(cornerRadius: AppSurfaces.cardRadius, style: .continuous))
     }
