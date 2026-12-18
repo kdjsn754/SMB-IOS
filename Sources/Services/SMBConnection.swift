@@ -1,6 +1,12 @@
 import Foundation
 import AMSMB2
 
+struct SMBShare: Identifiable, Hashable, Sendable {
+    var id: String { name }
+    let name: String
+    let comment: String
+}
+
 enum SMBFailure: LocalizedError {
     case badConfiguration
     case cannotConnect(String)
@@ -112,7 +118,7 @@ actor SMBConnection {
     }
 
     private static func makeManager(server: SMBServer, password: String) async throws -> SMB2Manager {
-        guard let url = server.baseURL else { throw SMBFailure.badConfiguration }
+        guard let url = server.baseURL, server.hasShare else { throw SMBFailure.badConfiguration }
         let credential = URLCredential(user: server.username, password: password, persistence: .forSession)
         guard let manager = SMB2Manager(url: url, domain: server.domain, credential: credential) else {
             throw SMBFailure.badConfiguration
@@ -124,6 +130,25 @@ actor SMBConnection {
             throw SMBFailure.cannotConnect(describe(error))
         }
         return manager
+    }
+
+    /// 列出服务器上的全部可见共享（不需要提前知道共享名）。
+    static func listShares(server: SMBServer, password: String) async throws -> [SMBShare] {
+        guard let url = server.baseURL else { throw SMBFailure.badConfiguration }
+        let credential = URLCredential(user: server.username, password: password, persistence: .forSession)
+        guard let manager = SMB2Manager(url: url, domain: server.domain, credential: credential) else {
+            throw SMBFailure.badConfiguration
+        }
+        manager.timeout = 30
+        do {
+            let raw = try await manager.listShares(enumerateHidden: false)
+            return raw
+                .filter { !$0.name.isEmpty && !$0.name.hasSuffix("$") }
+                .map { SMBShare(name: $0.name, comment: $0.comment.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        } catch {
+            throw SMBFailure.cannotConnect(describe(error))
+        }
     }
 
     /// 执行一次操作；失败时丢弃连接，下一次操作会自动重连

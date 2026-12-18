@@ -22,20 +22,31 @@ struct SMBServer: Identifiable, Codable, Hashable {
         return components.url
     }
 
+    var hasShare: Bool {
+        !share.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var displayName: String {
         if name.trimmingCharacters(in: .whitespaces).isEmpty {
-            return "\(host) · \(share)"
+            return hasShare ? "\(host) · \(share)" : host
         }
         return name
     }
 
     var address: String {
         let hostPart = port == 445 || port == 0 ? host : "\(host):\(port)"
-        return "\(hostPart)/\(share)"
+        return hasShare ? "\(hostPart)/\(share)" : "\(hostPart) · 全部共享"
     }
 
     var isValid: Bool {
-        !host.isEmpty && !share.isEmpty
+        !host.isEmpty
+    }
+
+    /// 返回指定共享名后的副本（保留同一 `id`，共用已保存的密码凭证）
+    func withShare(_ shareName: String) -> SMBServer {
+        var copy = self
+        copy.share = shareName
+        return copy
     }
 
     /// 允许用户直接粘贴 smb://192.168.1.10/Video 或 192.168.1.10:1445 这类地址
@@ -67,5 +78,18 @@ struct SMBServer: Identifiable, Codable, Hashable {
         guard let colon = text.lastIndex(of: ":"),
               text.filter({ $0 == ":" }).count == 1 else { return nil }
         return Int(text[text.index(after: colon)...])
+    }
+
+    /// 从用户粘贴的地址里提取共享名，例如 smb://192.168.1.10/Video -> Video
+    static func embeddedShare(_ input: String) -> String? {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("smb://") {
+            text = String(text.dropFirst("smb://".count))
+        }
+        guard let slash = text.firstIndex(of: "/") else { return nil }
+        let rest = text[text.index(after: slash)...]
+        let firstSegment = rest.split(separator: "/").first.map(String.init) ?? ""
+        let trimmed = firstSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

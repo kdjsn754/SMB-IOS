@@ -33,7 +33,7 @@ struct BrowserView: View {
     @State private var scrollTracker = BrowseScrollTracker()
 
     private var memoryKey: String {
-        BrowsePositionMemory.smbKey(serverID: server.id, path: path)
+        BrowsePositionMemory.smbKey(serverID: server.id, share: server.share, path: path)
     }
 
     private var isQueryEmpty: Bool {
@@ -250,7 +250,7 @@ struct BrowserView: View {
     private func cell(for item: FileItem, order: Int) -> some View {
         switch item.kind {
         case .folder:
-            NavigationLink(value: LibraryRoute.smb(serverID: server.id, path: item.path)) {
+            NavigationLink(value: LibraryRoute.smb(serverID: server.id, share: server.share, path: item.path)) {
                 FolderTile(item: item, useGrid: useGrid)
             }
             .buttonStyle(.plain)

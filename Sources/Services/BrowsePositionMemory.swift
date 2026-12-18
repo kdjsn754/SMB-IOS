@@ -3,7 +3,8 @@ import SwiftUI
 
 /// 资源库导航栈路由：可编码持久化，重启 App 后能直接回到上次浏览的目录层级。
 enum LibraryRoute: Hashable, Codable {
-    case smb(serverID: UUID, path: String)
+    case smbShares(serverID: UUID)
+    case smb(serverID: UUID, share: String, path: String)
     case local(path: String)
 }
 
@@ -37,8 +38,8 @@ final class BrowsePositionMemory {
 
     // MARK: - 目录键
 
-    static func smbKey(serverID: UUID, path: String) -> String {
-        "smb|\(serverID.uuidString)|\(path)"
+    static func smbKey(serverID: UUID, share: String, path: String) -> String {
+        "smb|\(serverID.uuidString)|\(share)|\(path)"
     }
 
     static func localKey(path: String) -> String {
@@ -89,8 +90,11 @@ final class BrowsePositionMemory {
 
         let currentPath = savedNavPath()
         if currentPath.contains(where: {
-            if case .smb(let id, _) = $0 { return id == serverID }
-            return false
+            switch $0 {
+            case .smbShares(let id): return id == serverID
+            case .smb(let id, _, _): return id == serverID
+            case .local: return false
+            }
         }) {
             saveNavPath([])
         }
@@ -113,8 +117,12 @@ final class BrowsePositionMemory {
 
         for route in savedNavPath() {
             switch route {
-            case .smb(let serverID, _):
+            case .smbShares(let serverID):
                 guard serverIDs.contains(serverID) else { return result }
+                result.append(route)
+
+            case .smb(let serverID, let share, _):
+                guard serverIDs.contains(serverID), !share.isEmpty else { return result }
                 result.append(route)
 
             case .local(let path):

@@ -24,6 +24,7 @@ struct ServerEditView: View {
     @State private var isTesting = false
     @State private var testMessage: String?
     @State private var testSucceeded = false
+    @State private var discoveredShares: [SMBShare] = []
     @State private var errorMessage: String?
 
     init(server: SMBServer, isNew: Bool) {
@@ -41,11 +42,14 @@ struct ServerEditView: View {
     var body: some View {
         NavigationStack {
             AppPage {
-                AppGroup("服务器") {
+                AppGroup(
+                    "服务器",
+                    footer: "共享名称可留空，保存后点进服务器即可自动列出全部共享目录。"
+                ) {
                     AppField(label: "名称", placeholder: "可选，默认用主机地址", text: $name)
                     AppField(label: "主机", placeholder: "192.168.1.10", text: $host, keyboard: .URL)
                     AppField(label: "端口", placeholder: "445", text: $port, keyboard: .numberPad)
-                    AppField(label: "共享", placeholder: "Video", text: $share, showsSeparator: false)
+                    AppField(label: "共享", placeholder: "可选，留空浏览全部共享", text: $share, showsSeparator: false)
                 }
 
                 AppGroup(
@@ -87,6 +91,25 @@ struct ServerEditView: View {
                         .padding(.horizontal, AppSurfaces.cardPadding)
                         .padding(.vertical, 12)
                     }
+
+                    if !discoveredShares.isEmpty {
+                        AppSeparator(leadingInset: AppSurfaces.cardPadding)
+                        ForEach(Array(discoveredShares.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                share = item.name
+                            } label: {
+                                AppRow(
+                                    icon: "folder.fill",
+                                    iconTint: .accentColor,
+                                    title: item.name,
+                                    subtitle: item.comment.isEmpty ? nil : item.comment,
+                                    value: share.trimmingCharacters(in: .whitespacesAndNewlines) == item.name ? "已选" : "填入",
+                                    showsSeparator: idx < discoveredShares.count - 1
+                                )
+                            }
+                            .buttonStyle(AppRowPressStyle())
+                        }
+                    }
                 }
             }
             .navigationTitle(isNew ? "添加服务器" : "编辑服务器")
@@ -117,11 +140,8 @@ struct ServerEditView: View {
             errorMessage = "请填写主机地址（IP 或域名）。"
             return nil
         }
-        let cleanedShare = share.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanedShare.isEmpty else {
-            errorMessage = "请填写共享名称，例如 Video、homes、share。"
-            return nil
-        }
+        let manualShare = share.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedShare = manualShare.isEmpty ? (SMBServer.embeddedShare(host) ?? "") : manualShare
 
         var server = original
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,16 +165,33 @@ struct ServerEditView: View {
         guard let server = buildServer() else { return }
         isTesting = true
         testMessage = nil
-        let connection = SMBConnection(server: server, password: password)
-        do {
-            let items = try await connection.listDirectory("/")
-            testSucceeded = true
-            testMessage = "连接成功，共享根目录有 \(items.count) 个项目"
-        } catch {
-            testSucceeded = false
-            testMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        discoveredShares = []
+        if server.hasShare {
+            let connection = SMBConnection(server: server, password: password)
+            do {
+                let items = try await connection.listDirectory("/")
+                testSucceeded = true
+                testMessage = "连接成功，共享根目录有 \(items.count) 个项目"
+            } catch {
+                testSucceeded = false
+                testMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            await connection.disconnect()
+        } else {
+            do {
+                let shares = try await SMBConnection.listShares(server: server, password: password)
+                discoveredShares = shares
+                testSucceeded = true
+                if shares.isEmpty {
+                    testMessage = "连接成功，但未发现可见的共享目录"
+                } else {
+                    testMessage = "连接成功，发现 \(shares.count) 个共享目录（可直接保存浏览全部，或点下方指定某一个）"
+                }
+            } catch {
+                testSucceeded = false
+                testMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
-        await connection.disconnect()
         isTesting = false
     }
 }

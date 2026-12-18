@@ -7,7 +7,12 @@ final class AppModel: ObservableObject {
 
     let cache = CacheManager.shared
 
-    private var connections: [UUID: SMBConnection] = [:]
+    private struct ConnectionKey: Hashable {
+        let serverID: UUID
+        let share: String
+    }
+
+    private var connections: [ConnectionKey: SMBConnection] = [:]
     private static let storageKey = "smbviewer.servers.v1"
 
     init() {
@@ -20,12 +25,13 @@ final class AppModel: ObservableObject {
     }
 
     func connection(for server: SMBServer) -> SMBConnection {
-        if let existing = connections[server.id] {
+        let key = ConnectionKey(serverID: server.id, share: server.share)
+        if let existing = connections[key] {
             return existing
         }
         let password = CredentialStore.password(for: server.id)
         let connection = SMBConnection(server: server, password: password)
-        connections[server.id] = connection
+        connections[key] = connection
         return connection
     }
 
@@ -54,13 +60,13 @@ final class AppModel: ObservableObject {
         if let password {
             CredentialStore.setPassword(password, for: server.id)
         }
-        connections[server.id] = nil
+        connections = connections.filter { $0.key.serverID != server.id }
         save()
     }
 
     func delete(_ server: SMBServer) {
         servers.removeAll { $0.id == server.id }
-        connections[server.id] = nil
+        connections = connections.filter { $0.key.serverID != server.id }
         CredentialStore.delete(for: server.id)
         BrowsePositionMemory.shared.clearServer(server.id)
         save()

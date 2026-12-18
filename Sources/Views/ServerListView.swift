@@ -55,9 +55,18 @@ struct ServerListView: View {
             }
             .navigationDestination(for: LibraryRoute.self) { route in
                 switch route {
-                case .smb(let serverID, let path):
+                case .smbShares(let serverID):
                     if let server = app.servers.first(where: { $0.id == serverID }) {
-                        BrowserView(server: server, path: path)
+                        ShareListView(server: server)
+                    } else {
+                        ContentUnavailableView("服务器已删除", systemImage: "externaldrive.badge.xmark")
+                            .pageBackground()
+                            .toolbar(.visible, for: .navigationBar)
+                    }
+                case .smb(let serverID, let share, let path):
+                    if let server = app.servers.first(where: { $0.id == serverID }) {
+                        let effective = share.isEmpty ? server : server.withShare(share)
+                        BrowserView(server: effective, path: path)
                     } else {
                         ContentUnavailableView("服务器已删除", systemImage: "externaldrive.badge.xmark")
                             .pageBackground()
@@ -119,7 +128,10 @@ struct ServerListView: View {
     // MARK: - 卡片
 
     private func serverLink(_ server: SMBServer) -> some View {
-        NavigationLink(value: LibraryRoute.smb(serverID: server.id, path: "/")) {
+        let route: LibraryRoute = server.hasShare
+            ? .smb(serverID: server.id, share: server.share, path: "/")
+            : .smbShares(serverID: server.id)
+        return NavigationLink(value: route) {
             serverCard(server)
         }
         .buttonStyle(ServerCardButtonStyle())
