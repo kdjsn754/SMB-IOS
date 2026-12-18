@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct BrowserView: View {
@@ -28,6 +29,16 @@ struct BrowserView: View {
 
     /// 排序 + 搜索之后的结果缓存（引用类型，不参与 SwiftUI 观察）
     @State private var listCache = DisplayListCache()
+    /// 滚动位置追踪器（引用类型，不触发 SwiftUI 重算）
+    @State private var scrollTracker = BrowseScrollTracker()
+
+    private var memoryKey: String {
+        BrowsePositionMemory.smbKey(serverID: server.id, path: path)
+    }
+
+    private var isQueryEmpty: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var title: String {
         path == "/" ? server.share : (path as NSString).lastPathComponent
@@ -91,11 +102,17 @@ struct BrowserView: View {
         .task { await load() }
         // 操作轨迹：只记「离开这一页」这一个点，够用来判断进程消失时人在哪一层
         .onDisappear {
+            scrollTracker.saveIfNeeded(key: memoryKey, queryIsEmpty: isQueryEmpty)
+            scrollTracker.cancelPendingRestore()
             DiagnosticsStore.shared.note("离开目录 \(title)")
             // 离开目录就停掉整目录预载，别在后台白拉别的文件夹
             thumbnailPrefetch?.cancel()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            scrollTracker.saveIfNeeded(key: memoryKey, queryIsEmpty: isQueryEmpty)
+        }
         .onChange(of: useGrid) { grid in
+            scrollTracker.prepareForLayoutSwitch(key: memoryKey, queryIsEmpty: isQueryEmpty)
             DiagnosticsStore.shared.note(grid ? "切换网格视图" : "切换列表视图")
         }
         .onChange(of: sortRaw) { _ in
@@ -131,7 +148,15 @@ struct BrowserView: View {
                     startIndex: request.startIndex,
                     serverID: server.id,
                     connection: app.connection(for: server),
-                    zoomNamespace: zoomNamespace
+                    zoomNamespace: zoomNamespace,
+                    onIndexChange: { viewed in
+                        scrollTracker.recordExplicitItem(
+                            viewed.id,
+                            in: visibleItems,
+                            key: memoryKey,
+                            queryIsEmpty: isQueryEmpty
+                        )
+                    }
                 )
                 // 缩放转场的终点（`.zoomDestination`）挪进了 `ImageViewerView` 自己身上：
                 // 那里的 id 由页内 `index` 直接算出，不受这里 `@State` 传播时序影响。
@@ -151,39 +176,71 @@ struct BrowserView: View {
 
     @ViewBuilder
     private var content: some View {
-        if useGrid {
-            ScrollView {
-                if visibleItems.isEmpty {
-                    noMatchState
-                } else {
-                    LazyVGrid(columns: gridColumns, alignment: .center, spacing: 16) {
+        ScrollViewReader { proxy in
+            if useGrid {
+                ScrollView {
+                    if visibleItems.isEmpty {
+                        noMatchState
+                    } else {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: 16) {
+                            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                                cell(for: item, order: index)
+                                    .id(item.id)
+                                    .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                        scrollTracker.setVisible(item.id, order: index, isVisible: visible)
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                        .padding(.bottom, 28)
+                    }
+                }
+                .onScrollPhaseChange { _, newPhase in
+                    scrollTracker.handleScrollPhase(newPhase, key: memoryKey, queryIsEmpty: isQueryEmpty)
+                }
+                .onAppear {
+                    scrollTracker.restoreIfNeeded(
+                        key: memoryKey,
+                        items: visibleItems,
+                        queryIsEmpty: isQueryEmpty,
+                        proxy: proxy
+                    )
+                }
+            } else {
+                // 列表模式不再用 `List`：`List` 会自己画行底与分隔线，壁纸下会透出一层
+                // 系统底色，也和网格模式的边距对不上（1.7.6 统一到自绘容器）。
+                ScrollView {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                             cell(for: item, order: index)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .id(item.id)
+                                .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                    scrollTracker.setVisible(item.id, order: index, isVisible: visible)
+                                }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
+                    .padding(.top, 8)
                     .padding(.bottom, 28)
                 }
-            }
-        } else {
-            // 列表模式不再用 `List`：`List` 会自己画行底与分隔线，壁纸下会透出一层
-            // 系统底色，也和网格模式的边距对不上（1.7.6 统一到自绘容器）。
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
-                        cell(for: item, order: index)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                    }
+                .scrollIndicators(.hidden)
+                .onScrollPhaseChange { _, newPhase in
+                    scrollTracker.handleScrollPhase(newPhase, key: memoryKey, queryIsEmpty: isQueryEmpty)
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-            }
-            .scrollIndicators(.hidden)
-            .overlay {
-                if visibleItems.isEmpty {
-                    noMatchState
+                .onAppear {
+                    scrollTracker.restoreIfNeeded(
+                        key: memoryKey,
+                        items: visibleItems,
+                        queryIsEmpty: isQueryEmpty,
+                        proxy: proxy
+                    )
+                }
+                .overlay {
+                    if visibleItems.isEmpty {
+                        noMatchState
+                    }
                 }
             }
         }
@@ -193,9 +250,7 @@ struct BrowserView: View {
     private func cell(for item: FileItem, order: Int) -> some View {
         switch item.kind {
         case .folder:
-            NavigationLink {
-                BrowserView(server: server, path: item.path)
-            } label: {
+            NavigationLink(value: LibraryRoute.smb(serverID: server.id, path: item.path)) {
                 FolderTile(item: item, useGrid: useGrid)
             }
             .buttonStyle(.plain)
@@ -434,6 +489,13 @@ struct BrowserView: View {
     private func open(_ item: FileItem) {
         // 刚退出全屏看图的一小段时间内不认点击（见 `BrowserModel.noteViewerDismissed`）
         guard model.canOpenViewer else { return }
+
+        scrollTracker.recordExplicitItem(
+            item.id,
+            in: visibleItems,
+            key: memoryKey,
+            queryIsEmpty: isQueryEmpty
+        )
 
         // 点开文件之前先把「整目录缩略图预载」停掉。
         // `SMBConnection` 是 actor，同一时刻只跑一个读请求：预载还在逐个拉几十个文件的

@@ -31,6 +31,8 @@ struct ImageViewerView: View {
     /// 目录页传进来的缩放转场命名空间。非 nil 时进出场和下拉/捏合退出
     /// 全部交给系统的「从缩略图长出来 / 缩回去」转场（照片 App 那套）。
     let zoomNamespace: Namespace.ID?
+    /// 翻页停留或退出时把当前图片回传给目录记忆（只写轻量存储，不触发目录页重绘）
+    var onIndexChange: ((FileItem) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var index: Int
@@ -49,13 +51,15 @@ struct ImageViewerView: View {
         serverID: UUID?,
         connection: SMBConnection?,
         localURLResolver: ((FileItem) -> URL?)? = nil,
-        zoomNamespace: Namespace.ID? = nil
+        zoomNamespace: Namespace.ID? = nil,
+        onIndexChange: ((FileItem) -> Void)? = nil
     ) {
         self.items = items
         self.serverID = serverID
         self.connection = connection
         self.localURLResolver = localURLResolver
         self.zoomNamespace = zoomNamespace
+        self.onIndexChange = onIndexChange
         let safeIndex = items.isEmpty ? 0 : min(max(0, startIndex), items.count - 1)
         _index = State(initialValue: safeIndex)
         _chromeVisible = State(initialValue: zoomNamespace == nil)
@@ -168,7 +172,15 @@ struct ImageViewerView: View {
             // 这样下一次左右滑是「磁盘已就绪」，省掉一次 SMB 往返。
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled else { return }
+            if let current = items[safe: index] {
+                onIndexChange?(current)
+            }
             await prefetchNeighbors()
+        }
+        .onDisappear {
+            if let current = items[safe: index] {
+                onIndexChange?(current)
+            }
         }
     }
 

@@ -18,9 +18,11 @@ struct ServerListView: View {
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var background = BackgroundSettings.shared
     @State private var editor: ServerEditorTarget?
+    @State private var navPath: [LibraryRoute] = []
+    @State private var hasRestoredNavPath = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
                 header
 
@@ -51,6 +53,32 @@ struct ServerListView: View {
                 ServerEditView(server: target.server, isNew: target.isNew)
                     .environmentObject(app)
             }
+            .navigationDestination(for: LibraryRoute.self) { route in
+                switch route {
+                case .smb(let serverID, let path):
+                    if let server = app.servers.first(where: { $0.id == serverID }) {
+                        BrowserView(server: server, path: path)
+                    } else {
+                        ContentUnavailableView("服务器已删除", systemImage: "externaldrive.badge.xmark")
+                            .pageBackground()
+                            .toolbar(.visible, for: .navigationBar)
+                    }
+                case .local(let path):
+                    AppFolderBrowserView(path: path)
+                }
+            }
+        }
+        .onAppear {
+            guard !hasRestoredNavPath else { return }
+            hasRestoredNavPath = true
+            let restored = BrowsePositionMemory.shared.validNavPath(servers: app.servers)
+            if !restored.isEmpty {
+                navPath = restored
+            }
+        }
+        .onChange(of: navPath) { newPath in
+            guard hasRestoredNavPath else { return }
+            BrowsePositionMemory.shared.saveNavPath(newPath)
         }
     }
 
@@ -91,9 +119,7 @@ struct ServerListView: View {
     // MARK: - 卡片
 
     private func serverLink(_ server: SMBServer) -> some View {
-        NavigationLink {
-            BrowserView(server: server, path: "/")
-        } label: {
+        NavigationLink(value: LibraryRoute.smb(serverID: server.id, path: "/")) {
             serverCard(server)
         }
         .buttonStyle(ServerCardButtonStyle())
@@ -144,9 +170,7 @@ struct ServerListView: View {
     }
 
     private var localFolderLink: some View {
-        NavigationLink {
-            AppFolderBrowserView()
-        } label: {
+        NavigationLink(value: LibraryRoute.local(path: "/")) {
             localFolderCard
         }
         .buttonStyle(ServerCardButtonStyle())

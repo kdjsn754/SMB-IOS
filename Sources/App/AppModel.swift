@@ -62,6 +62,7 @@ final class AppModel: ObservableObject {
         servers.removeAll { $0.id == server.id }
         connections[server.id] = nil
         CredentialStore.delete(for: server.id)
+        BrowsePositionMemory.shared.clearServer(server.id)
         save()
     }
 

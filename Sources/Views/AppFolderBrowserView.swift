@@ -14,15 +14,15 @@ import UIKit
 /// 所以没有「权限失效」这种状态 —— 能出的错只有「文件真的读不出来」。
 @MainActor
 struct AppFolderBrowserView: View {
+    var path: String = "/"
+
     var body: some View {
-        AppDirectoryPage(path: "/")
-            .navigationTitle("本机文件")
-            .navigationBarTitleDisplayMode(.inline)
-            // 首页把导航栏藏了（自己做标题），这里必须显式显示，否则没有返回按钮
-            .toolbar(.visible, for: .navigationBar)
+        AppDirectoryPage(path: path)
             .task {
-                // 目录可能在升级前被清掉过（老版本会删空的 `Documents`），进来补一次
-                AppFolder.ensureExists()
+                if path == "/" {
+                    // 目录可能在升级前被清掉过（老版本会删空的 `Documents`），进来补一次
+                    AppFolder.ensureExists()
+                }
             }
     }
 }
@@ -54,6 +54,15 @@ private struct AppDirectoryPage: View {
     @State private var isImporting = false
 
     @Namespace private var zoomNamespace
+    @State private var scrollTracker = BrowseScrollTracker()
+
+    private var memoryKey: String {
+        BrowsePositionMemory.localKey(path: path)
+    }
+
+    private var isQueryEmpty: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var isRoot: Bool { path == "/" }
 
@@ -132,7 +141,15 @@ private struct AppDirectoryPage: View {
                 serverID: nil,
                 connection: nil,
                 localURLResolver: { LocalFileSource.url(root: AppFolder.root, path: $0.path) },
-                zoomNamespace: zoomNamespace
+                zoomNamespace: zoomNamespace,
+                onIndexChange: { viewed in
+                    scrollTracker.recordExplicitItem(
+                        viewed.id,
+                        in: visibleItems,
+                        key: memoryKey,
+                        queryIsEmpty: isQueryEmpty
+                    )
+                }
             )
         }
         .fullScreenCover(item: $preparedVideo) { video in
@@ -145,7 +162,15 @@ private struct AppDirectoryPage: View {
                 playlist: [video.item]
             )
         }
+        .onDisappear {
+            scrollTracker.saveIfNeeded(key: memoryKey, queryIsEmpty: isQueryEmpty)
+            scrollTracker.cancelPendingRestore()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            scrollTracker.saveIfNeeded(key: memoryKey, queryIsEmpty: isQueryEmpty)
+        }
         .onChange(of: useGrid) { grid in
+            scrollTracker.prepareForLayoutSwitch(key: memoryKey, queryIsEmpty: isQueryEmpty)
             DiagnosticsStore.shared.note(grid ? "本机文件：切换网格视图" : "本机文件：切换列表视图")
         }
     }
@@ -154,39 +179,71 @@ private struct AppDirectoryPage: View {
 
     @ViewBuilder
     private var content: some View {
-        if useGrid {
-            ScrollView {
-                if visibleItems.isEmpty {
-                    noMatchState
-                } else {
-                    LazyVGrid(columns: gridColumns, alignment: .center, spacing: 16) {
-                        ForEach(visibleItems) { item in
+        ScrollViewReader { proxy in
+            if useGrid {
+                ScrollView {
+                    if visibleItems.isEmpty {
+                        noMatchState
+                    } else {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: 16) {
+                            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                                cell(for: item)
+                                    .id(item.id)
+                                    .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                        scrollTracker.setVisible(item.id, order: index, isVisible: visible)
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                        .padding(.bottom, 28)
+                    }
+                }
+                .onScrollPhaseChange { _, newPhase in
+                    scrollTracker.handleScrollPhase(newPhase, key: memoryKey, queryIsEmpty: isQueryEmpty)
+                }
+                .onAppear {
+                    scrollTracker.restoreIfNeeded(
+                        key: memoryKey,
+                        items: visibleItems,
+                        queryIsEmpty: isQueryEmpty,
+                        proxy: proxy
+                    )
+                }
+            } else {
+                // 列表模式不用 `List`：它会自己画行底与分隔线，壁纸下会透出一层系统底色，
+                // 和网格模式的边距也对不上（1.7.6 统一到自绘容器）。
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                             cell(for: item)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .id(item.id)
+                                .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                    scrollTracker.setVisible(item.id, order: index, isVisible: visible)
+                                }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
+                    .padding(.top, 8)
                     .padding(.bottom, 28)
                 }
-            }
-        } else {
-            // 列表模式不用 `List`：它会自己画行底与分隔线，壁纸下会透出一层系统底色，
-            // 和网格模式的边距也对不上（1.7.6 统一到自绘容器）。
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(visibleItems) { item in
-                        cell(for: item)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                    }
+                .scrollIndicators(.hidden)
+                .onScrollPhaseChange { _, newPhase in
+                    scrollTracker.handleScrollPhase(newPhase, key: memoryKey, queryIsEmpty: isQueryEmpty)
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-            }
-            .scrollIndicators(.hidden)
-            .overlay {
-                if visibleItems.isEmpty {
-                    noMatchState
+                .onAppear {
+                    scrollTracker.restoreIfNeeded(
+                        key: memoryKey,
+                        items: visibleItems,
+                        queryIsEmpty: isQueryEmpty,
+                        proxy: proxy
+                    )
+                }
+                .overlay {
+                    if visibleItems.isEmpty {
+                        noMatchState
+                    }
                 }
             }
         }
@@ -196,9 +253,7 @@ private struct AppDirectoryPage: View {
     private func cell(for item: FileItem) -> some View {
         switch item.kind {
         case .folder:
-            NavigationLink {
-                AppDirectoryPage(path: item.path)
-            } label: {
+            NavigationLink(value: LibraryRoute.local(path: item.path)) {
                 FolderTile(item: item, useGrid: useGrid)
             }
             .buttonStyle(.plain)
@@ -437,6 +492,12 @@ private struct AppDirectoryPage: View {
     // MARK: - 行为
 
     private func open(_ item: FileItem) {
+        scrollTracker.recordExplicitItem(
+            item.id,
+            in: visibleItems,
+            key: memoryKey,
+            queryIsEmpty: isQueryEmpty
+        )
         switch item.kind {
         case .image:
             let images = visibleItems.filter { $0.kind == .image }
